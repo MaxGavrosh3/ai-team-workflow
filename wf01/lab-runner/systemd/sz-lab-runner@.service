@@ -1,0 +1,13 @@
+[Unit]
+Description=sz-lab-v1 runner slot %i (one request per start, isolated Docker executor)
+After=docker.service
+
+[Service]
+Type=oneshot
+# Rootless Docker of the same user; the executor container sees only its /work directory.
+Environment=DOCKER_HOST=unix://%t/docker.sock
+ExecStart=/usr/bin/python3 -I %h/.local/lib/sz-lab/sz_lab_runner.py --exchange /var/lib/sz-wf01/lab-exchange --state %h/.local/state/sz-lab-runner --lab-root %h/sz-lab/work --token-file %h/.config/sz-lab/claude.env
+TimeoutStartSec=5h
+UMask=0027
+NoNewPrivileges=yes
+PrivateTmp=yes

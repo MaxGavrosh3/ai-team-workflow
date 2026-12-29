@@ -1,0 +1,11 @@
+{
+  "task_id": "t_b9bf3cbb",
+  "assignment": "SZ-WF01-FINAL-PERMANENT-02",
+  "evidence_source": "ROLLOUT_TURN_CONTEXT",
+  "thread_id": "01a269ca-8972-7352-af90-d09fe3f8cd76",
+  "turn_id": "01a269ca-8ec6-7b51-a2b4-0a7e0902a9ad",
+  "observed_at": "2026-12-12T10:26:53.107Z",
+  "model": "gpt-6.2-astra",
+  "effort": "high",
+  "server_attestation": "UNCONFIRMED"
+}

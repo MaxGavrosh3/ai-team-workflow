@@ -1,0 +1,35 @@
+{
+  "baseline": "f84f765e117a7659448dc07e0d9954f1dacadcf2",
+  "command": [
+    "python",
+    "-B",
+    "-m",
+    "unittest",
+    "discover",
+    "-s",
+    "tests",
+    "-p",
+    "test_quantity.py"
+  ],
+  "files": {
+    "quantity.py": {
+      "mode": "100644",
+      "oid": "29f11c86cce87b85be6ddbcee81a4c5f59ddfd48",
+      "sha256": "6c53abb8031dd4c516ac8f9a07adadb7713eeb29d662e5afc2854b2ccb28aa2b",
+      "size": 125
+    },
+    "tests/test_quantity.py": {
+      "mode": "100644",
+      "oid": "0cd97ff60fe25b4fb49924507e795d942df36bac",
+      "sha256": "c767939912c56b4b1a74b4ff1589d23b56c81c7f08bcaf63f48b8f8c49282a0d",
+      "size": 169
+    }
+  },
+  "required_tests": [
+    "tests/test_quantity.py"
+  ],
+  "upstream": null,
+  "writable": [
+    "quantity.py"
+  ]
+}

@@ -1,0 +1,43 @@
+#!/bin/bash
+set +x
+set -euo pipefail
+# Controller ABI. All callers have a minimal environment. Only gh inherits GH_TOKEN.
+export PATH=/usr/bin:/bin
+unset GH_DEBUG GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+gh=${BASH_SOURCE[0]%/*}/gh
+[[ $gh == /* && -x $gh ]] || exit 78
+repo=example-org/example-repo
+unit_home=/var/lib/sz-wf01/transport-home
+api() {
+    local token
+    token=$(<"$unit_home/.config/sz-handoff/token") && [[ -n $token ]] || return 78
+    GH_TOKEN="$token" HOME="$unit_home" GH_CONFIG_DIR="${gh%/*}" GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 \
+        "$gh" api --hostname github.com "$@" 2>/dev/null
+}
+case "$#:$1" in
+1:comments)
+    result=$(api --paginate "repos/$repo/issues/413/comments?per_page=100" |
+        jq -ecs '
+          if length == 0 or any(.[]; type != "array") or any(.[:-1][]; length != 100)
+          then error("page stream") else flatten(1) end |
+          if all(.[]; (.body|type) == "string" and (.node_id|type) == "string" and
+            (.node_id|test("^[A-Za-z0-9_+=/-]{1,256}$")) and
+            (.id|type) == "number" and .id > 0 and .id < 9007199254740992 and (.id|floor) == .id and
+            .html_url == ("https://github.com/example-org/example-repo/issues/413#issuecomment-" + (.id|tostring))) and
+            (map(.node_id)|unique|length) == length and (map(.id)|unique|length) == length
+          then {comments:map({id:.node_id,rest_id:.id,url:.html_url,body,
+                # GitHub account that posted the comment; null when absent or malformed (never trusted from body).
+                author_id:(if (.user.id|type) == "number" and .user.id > 0 and .user.id < 9007199254740992
+                             and (.user.id|floor) == .user.id then .user.id else null end),
+                author_type:(if (.user.type|type) == "string" then .user.type else null end),
+                app_id:(if (.performed_via_github_app.id|type) == "number" then .performed_via_github_app.id else null end)})}
+          else error("comment identity") end' 2>/dev/null)
+    printf '%s\n' "$result"
+    ;;
+2:reply)
+    [[ -n $2 ]] || exit 64
+    jq -nc --arg body "$2" '{body:$body}' |
+        api -X POST "repos/$repo/issues/413/comments" --input - >/dev/null
+    ;;
+*) exit 64 ;;
+esac

@@ -1,0 +1,25 @@
+[Unit]
+Description=WF01 local worktree preparation %i
+
+[Service]
+Type=exec
+User=sz-wf01-codex
+UMask=0027
+Environment=HOME=/nonexistent
+WorkingDirectory=/opt/sz-wf01/current
+ExecStart=/usr/bin/python3 -EsB -m wf01.worker prepare %i
+Restart=no
+KillMode=control-group
+SendSIGKILL=no
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectProc=invisible
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=none
+PrivateTmp=yes
+PrivateDevices=yes
+TemporaryFileSystem=/run:ro
+InaccessiblePaths=/var/lib/sz-wf01/home-client /var/lib/sz-wf01/home-claude /var/lib/sz-wf01/native-stream /var/lib/sz-wf01/attestations /var/lib/sz-wf01/state /var/lib/sz-wf01/snapshots /var/lib/sz-wf01/broker /var/lib/sz-wf01/transport-home -/etc/sz-wf01/transport /var/lib/sz-wf01/runs/codex /var/lib/sz-wf01/runs/claude /var/lib/sz-wf01/spool/codex /var/lib/sz-wf01/spool/claude
+ReadWritePaths=/var/lib/sz-wf01/runs/prepare /var/lib/sz-wf01/workspaces

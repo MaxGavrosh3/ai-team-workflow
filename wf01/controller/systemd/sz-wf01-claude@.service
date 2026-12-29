@@ -1,0 +1,35 @@
+[Unit]
+Description=WF01 claude run %i
+Requires=sz-wf01-claude-egress.socket
+After=sz-wf01-claude-egress.socket
+
+[Service]
+InaccessiblePaths=/var/lib/sz-wf01/home-client
+Type=exec
+User=sz-wf01-claude
+UMask=0027
+WorkingDirectory=/opt/sz-wf01/current
+ExecStart=/usr/bin/python3 -EsB -m wf01.worker claude %i
+Restart=no
+TimeoutStopSec=30
+KillMode=control-group
+SendSIGKILL=no
+ProtectSystem=strict
+ProtectHome=yes
+IPAddressDeny=any
+PrivateNetwork=yes
+TemporaryFileSystem=/run:ro
+BindReadOnlyPaths=/run/sz-wf01-claude-egress.sock
+BindReadOnlyPaths=/opt/sz-wf01/current/deploy/claude/hosts:/etc/hosts
+BindReadOnlyPaths=/dev/null:/etc/resolv.conf
+TemporaryFileSystem=/etc/claude-code:ro
+BindReadOnlyPaths=/opt/sz-wf01/current/deploy/claude/managed-settings.json:/etc/claude-code/managed-settings.json
+RestrictNamespaces=yes
+SocketBindDeny=any
+CapabilityBoundingSet=
+ProtectProc=invisible
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+InaccessiblePaths=-/run/user -/etc/sz-wf01/transport /var/lib/sz-wf01/transport-home /var/lib/sz-wf01/native-stream /var/lib/sz-wf01/attestations -/run/sz-wf01-broker.sock -/run/docker.sock /var/lib/sz-wf01/state /var/lib/sz-wf01/broker
+ReadWritePaths=/var/lib/sz-wf01/runs/claude /var/lib/sz-wf01/home-claude

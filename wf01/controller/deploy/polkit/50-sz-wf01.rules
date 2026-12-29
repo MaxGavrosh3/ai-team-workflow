@@ -1,0 +1,8 @@
+polkit.addRule(function(action, subject) {
+    if (subject.user === "sz-wf01-ctl" &&
+        action.id === "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("verb") === "start" &&
+        /^sz-wf01-(prepare|codex|claude|mirror|publish)@[A-Za-z0-9_-]{1,64}\.service$/.test(action.lookup("unit"))) {
+        return polkit.Result.YES;
+    }
+});

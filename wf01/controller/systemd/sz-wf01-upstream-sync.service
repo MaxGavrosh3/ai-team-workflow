@@ -1,0 +1,30 @@
+[Unit]
+Description=WF01 refresh of the local upstream clone (read-only fetch of main)
+
+[Service]
+Type=oneshot
+User=sz-wf01-mirror
+UMask=0027
+Environment=HOME=/nonexistent
+WorkingDirectory=/opt/sz-wf01/current
+LoadCredential=github-app-id:/etc/sz-wf01/credentials/reader/github-app-id
+LoadCredential=github-app-installation:/etc/sz-wf01/credentials/reader/github-app-installation
+LoadCredential=github-app-key:/etc/sz-wf01/credentials/reader/github-app-key
+ExecStart=/usr/bin/python3 -EsB -m wf01.upstream
+TimeoutStartSec=700
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectProc=invisible
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+TemporaryFileSystem=/run:ro
+BindReadOnlyPaths=/run/systemd/resolve/stub-resolv.conf:/run/systemd/resolve/stub-resolv.conf:norbind
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=127.0.0.53/32 140.82.112.0/20 192.30.252.0/22 185.199.108.0/22 143.55.64.0/20 2a0a:a440::/29 2606:50c0::/32
+MemoryMax=1G
+TasksMax=64
+InaccessiblePaths=/var/lib/sz-wf01/home-client /var/lib/sz-wf01/home-claude /var/lib/sz-wf01/home-codex /var/lib/sz-wf01/native-stream /var/lib/sz-wf01/attestations /var/lib/sz-wf01/state /var/lib/sz-wf01/snapshots /var/lib/sz-wf01/broker /var/lib/sz-wf01/transport-home /var/lib/sz-wf01/workspaces /var/lib/sz-wf01/runs /var/lib/sz-wf01/spool /var/lib/sz-wf01/publish -/etc/sz-wf01/transport
+ReadWritePaths=/var/lib/sz-wf01/upstream.git

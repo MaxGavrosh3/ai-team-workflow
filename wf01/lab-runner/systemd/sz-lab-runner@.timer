@@ -1,0 +1,10 @@
+[Unit]
+Description=sz-lab-v1 runner slot %i: look for dispatched requests every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

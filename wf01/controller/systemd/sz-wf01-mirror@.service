@@ -1,0 +1,27 @@
+[Unit]
+Description=WF01 task slice builder %i
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=sz-wf01-mirror
+UMask=0022
+Environment=HOME=/nonexistent
+WorkingDirectory=/opt/sz-wf01/current
+ExecStart=/usr/bin/python3 -EsB -m wf01.taskprofile build %i
+TimeoutStartSec=300
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectProc=invisible
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=
+PrivateTmp=yes
+PrivateDevices=yes
+TemporaryFileSystem=/run:ro
+MemoryMax=1G
+TasksMax=64
+InaccessiblePaths=/var/lib/sz-wf01/home-client /var/lib/sz-wf01/home-claude /var/lib/sz-wf01/home-codex /var/lib/sz-wf01/native-stream /var/lib/sz-wf01/attestations /var/lib/sz-wf01/state /var/lib/sz-wf01/snapshots /var/lib/sz-wf01/broker /var/lib/sz-wf01/transport-home /var/lib/sz-wf01/workspaces /var/lib/sz-wf01/runs /var/lib/sz-wf01/spool -/etc/sz-wf01/transport
+ReadOnlyPaths=/var/lib/sz-wf01/upstream.git /var/lib/sz-wf01/task-requests
+ReadWritePaths=/var/lib/sz-wf01/profiles /var/lib/sz-wf01/mirrors
