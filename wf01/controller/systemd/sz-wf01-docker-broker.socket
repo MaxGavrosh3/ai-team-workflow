@@ -1,0 +1,11 @@
+[Unit]
+Description=WF01 test broker endpoint
+
+[Socket]
+ListenStream=/run/sz-wf01-broker.sock
+SocketUser=sz-wf01-ctl
+SocketMode=0600
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

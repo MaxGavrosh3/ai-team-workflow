@@ -1,0 +1,660 @@
+#!/usr/bin/python3 -IB
+"""One root transaction. Invoke only via independently pinned in-memory loader."""
+import contextlib, errno, fcntl, hashlib, json, os, pwd, re, shutil, signal, stat, struct
+import subprocess as sp
+import sys, tarfile, tempfile, uuid
+from pathlib import Path
+
+BASE='2de31377d7a6f5ed9bbe105d04558335639ca00c5af5a1df7972d66bc80b5030'
+PROFILE='da7b57e3710f02785ccbffdd35fb15618345225d38ece5dffb2eee8b8bb0fb0d'
+OPT=Path('/opt/sz-wf01')
+CURRENT=OPT/'current'
+OLD=OPT/'releases'/BASE
+TRANSPORT=OPT/'transport'
+VIEW=TRANSPORT/'kanban/boards/example'
+BOARD=Path('/home/operator/.hermes/kanban/boards/example')
+STATE=Path('/var/lib/sz-wf01/state')
+UNITS=Path('/etc/systemd/system')
+RUN=Path('/run/systemd/system')
+ETC=Path('/etc/sz-wf01')
+EMPTY=Path('/run/sz-wf01-empty.toml')
+TMP=Path('/etc/tmpfiles.d/sz-wf01-empty.conf')
+CTL='sz-wf01-controller.service'
+CLIENT='sz-wf01-codex@.service'
+ENV={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8','HOME':'/nonexistent'}
+ACL='system.posix_acl_access'
+DEFAULT='system.posix_acl_default'
+sha=lambda data: hashlib.sha256(data).hexdigest()
+
+
+def need(ok,label):
+    if not ok:
+        raise RuntimeError(label)
+
+
+def log(*args):
+    print(*args,flush=True)
+    if 'evidence' in globals():
+        print(*args,file=evidence,flush=True)
+
+
+def trusted(p):
+    for q in (p,*p.parents):
+        st=q.lstat()
+        need(st.st_uid==0 and not stat.S_ISLNK(st.st_mode) and not st.st_mode&0o022,'trust '+str(q))
+    return p
+
+
+def read(p):
+    # Pin each component. Never follow a user symlink or block on a FIFO.
+    flags=os.O_NOFOLLOW|os.O_PATH
+    need(p.is_absolute() and '..' not in p.parts,'path')
+    fd=os.open('/',flags)
+    try:
+        for i,name in enumerate(p.parts[1:],2):
+            new=os.open(name,flags|(os.O_DIRECTORY if i<len(p.parts) else 0),dir_fd=fd)
+            os.close(fd)
+            fd=new
+        st=os.fstat(fd)
+        need(stat.S_ISREG(st.st_mode) and st.st_nlink==1 and st.st_size<512*1024**2,'file')
+        with open('/proc/self/fd/'+str(fd),'rb') as f:
+            return f.read(st.st_size+1)
+    finally:
+        os.close(fd)
+
+
+def stage(src,dest,digest):
+    raw=read(src/'MANIFEST.json')
+    need(sha(raw)==digest,'manifest anchor')
+    m=json.loads(raw)
+    need(m['profiles_sha256']==PROFILE and m['cli_pins']['codex']['version']=='0.177.3','pins')
+    dest.mkdir()
+    for name,h in dict(m['files'],**{'MANIFEST.json':digest}).items():
+        need(not Path(name).is_absolute() and '..' not in Path(name).parts,'relative')
+        data=read(src/name)
+        need(sha(data)==h,'digest '+name)
+        p=dest/name
+        p.parent.mkdir(parents=True,exist_ok=True)
+        with p.open('xb') as f:
+            f.write(data)
+        p.chmod(0o444)
+    for p in [*dest.rglob('*'),dest]:
+        if p.is_dir():
+            p.chmod(0o555)
+    return m
+
+
+def unpack(src,dest):
+    dest.mkdir()
+    with tarfile.open(src/'transport.tar.gz','r:gz') as archive:
+        for item in archive:
+            name=Path(item.name)
+            need(name.parts[0] in ('bin','stock','lib') and '..' not in name.parts and
+                 (item.isdir() or item.isreg()) and not set(name.parts)&{'__pycache__','.git','.env'}
+                 and name.suffix not in ('.pth','.pyc'),'payload type')
+            p=dest/name
+            if item.isdir():
+                p.mkdir()
+                p.chmod(0o755)
+            else:
+                with p.open('xb') as f:
+                    shutil.copyfileobj(archive.extractfile(item),f)
+                p.chmod(0o555 if name.parts[0]=='bin' else 0o444)
+    (dest/VIEW.relative_to(TRANSPORT)).mkdir(parents=True)
+    for p in [*dest.rglob('*'),dest]:
+        if p.is_dir():
+            p.chmod(0o755)
+    for name in ('hermes','sz-handoff','entry.py'):
+        need(read(dest/'bin'/name)==read(src/name),'entry')
+    need(sha(read(dest/'bin/gh'))=='2fd925d68889746976958342fb749bf102bc7dc8bcba3abfa533a80ad7791673','gh')
+
+
+def system(*args):
+    return sp.check_output(['/usr/bin/systemctl',*args],env=ENV,text=True).strip()
+
+
+def prop(unit,key):
+    return system('show',unit,'-p',key,'--value')
+
+
+def service_property(unit,key,signature,expected):
+    # Resolve by canonical name on the property call itself. No GetUnit handle
+    # to go stale between two connections when an inactive unit is collected.
+    need(re.fullmatch(r'[A-Za-z0-9@.-]+[.]service',unit),'service name')
+    path='/org/freedesktop/systemd1/unit/'+re.sub(
+        '[^a-zA-Z0-9]',lambda m:'_%02x'%ord(m[0]),unit)
+    try:
+        raw=sp.check_output(['/usr/bin/busctl','--system','--json=short','get-property',
+                             'org.freedesktop.systemd1',path,'org.freedesktop.systemd1.Service',key],
+                            env=ENV,stderr=sp.DEVNULL,timeout=10)
+        def unique(pairs):
+            obj=dict(pairs)
+            if len(obj)!=len(pairs):
+                raise ValueError()
+            return obj
+        value=json.loads(raw,object_pairs_hook=unique)
+    except (ValueError,sp.SubprocessError,OSError):
+        raise RuntimeError('manager '+key) from None
+    # Compare JSON types too (in Python False == 0).
+    need(json.dumps(value,sort_keys=True)==json.dumps(dict(type=signature,data=expected),sort_keys=True),
+         'manager '+key)
+
+
+def controller_bind():
+    service_property(CTL,'BindPaths','a(ssbt)',[[str(BOARD),str(VIEW),False,0]])
+
+
+def idle():
+    need(prop(CTL,'ActiveState')=='inactive' and not prop(CTL,'DropInPaths'),'controller')
+    need(not system('list-units','--no-legend','--plain','--state=active,activating,deactivating,reloading','sz-wf01-*@*.service'),'active jobs')
+
+
+def identity(p):
+    st=p.stat()
+    return f'{st.st_dev}:{st.st_ino}'
+
+
+def owned(p,user,mode,group=None):
+    p.mkdir()
+    os.chown(p,user.pw_uid,(group or user).pw_gid)
+    p.chmod(mode)
+
+
+def newfile(p,data,mode):
+    stream=p.open('xb')
+    try:
+        with stream as f:
+            f.write(data)
+        p.chmod(mode)
+    except BaseException:
+        p.unlink(missing_ok=True)
+        raise
+
+
+@contextlib.contextmanager
+def temporary_unit(unit,body,client=False):
+    p=RUN/(unit+'.d' if client else unit)
+    need(not os.path.lexists(p),'unit collision')
+    if client:
+        p.mkdir()
+        p.chmod(0o755)
+    conf=p/'probe.conf' if client else p
+    try:
+        newfile(conf,body.encode(),0o644)
+        system('daemon-reload')
+        expected={'Id':unit,'LoadState':'loaded','UMask':'0027','ProtectHome':'yes','ProtectSystem':'strict',
+                  'NoNewPrivileges':'yes','Restart':'no','OnFailure':'','PrivateDevices':'yes',
+                  'User':'sz-wf01-client' if client else 'sz-wf01-ctl',
+                  'DropInPaths':str(conf) if client else '',
+                  'FragmentPath':str(UNITS/CLIENT if client else conf)}
+        if client:
+            expected.update(ProtectProc='invisible',CapabilityBoundingSet='')
+        for k,v in expected.items():
+            need(prop(unit,k)==v,'manager '+k)
+        success=prop(unit,'OnSuccess')
+        need((not success or (client and success==unit.replace('codex@','metadata@') and
+              '/usr/bin/false' in prop(unit,'ExecStartPost'))) and ' -IB ' in prop(unit,'ExecStart'),'launch isolation')
+        yield
+    finally:
+        conf.unlink(missing_ok=True)
+        if client:
+            p.rmdir()
+        system('daemon-reload')
+
+
+def launch(unit):
+    retain=unit.startswith('sz-wf01-p0-')
+    try:
+        argv=['/usr/bin/systemctl','start']+([] if retain else ['--wait'])+[unit]
+        rc=sp.run(argv,env=ENV,capture_output=True).returncode
+        result={k:prop(unit,k) for k in ('InvocationID','Result','ExecMainStatus','ActiveState')}
+        need(re.fullmatch('[a-f0-9]{32}',result['InvocationID']) and int(result['InvocationID'],16),
+             'invocation lost')
+        log(unit,'rc',rc,result)
+        return rc,result
+    finally:
+        if retain:
+            system('stop',unit)
+
+
+PRIOR=Path('/var/backups/sz-wf01/p0-0ypv421r')
+ATTEMPT=Path('/run/sz-wf01-p0-86f85330-attempted')
+INVOCATION='d460cddabc054f6f9ed7ebed97f4cdf9'
+SPENT=ATTEMPT.with_name('sz-wf01-p0-'+INVOCATION+'-spent')
+
+
+ATTESTATION='A-Q-ad1940b3-c05d-4498-ac98-13f4221c2176-NOT-A-FILE'
+B_ID='Q-0e77d8a5-7120-4267-9989-8bb2e8b26c99'
+B_FILE=PRIOR.parent/('compare-B-'+B_ID)
+B_SHA='a531eab0f7e732d520c945fe927f81b84bcd48f0ddcc67818a7fcb9be500d6b2'
+B_BYTES=(f'B {B_ID} base={BASE}\n'
+         'SYNTHETIC uid=982 config=regular-0444 bytes=0 ro=yes nodev=yes inode=verified open=ok\n'
+         'RESULT exit=0 stdout=nonempty model_turns=0\n'
+         'INITIALIZE_PASS id=1 home=verified\n').encode('ascii')
+ACCEPTED=ATTEMPT.with_name('sz-wf01-p0-B-'+B_ID+'-accepted')
+NATIVE=Path('/opt/sz-wf01/bin/codex-0.177.3')
+NATIVE_SHA='09896056e5ecc23fa753f5bc300cdde6bf0226f5d09aa2fe9f3e7271bfc72d5e'
+
+
+BLOCKED_B=PRIOR.parent/'p0-j0q1yqm5'
+FINAL=ATTEMPT.with_name('sz-wf01-p0-j0q1yqm5-final')
+DIAG_RESULT=('15-PASS-including-cleanup,observer_prereqs-FAIL@'
+             'f0496530556329139b40f995f3a3aa96801b4478b3994fa4adf0d5a41301357c'
+             '/diagnostic=c80632e2662eefaf666f3fca51d7f5a2870d2296d0751a47a06d898e31fd7a00')
+OBSERVER_RESULT=('observer_prereqs-PASS,cleanup-PASS@'
+                 '8069da736604afbc524b26ba293377ede64229a9c0b20c2d320f1ad579ecc697'
+                 '/observer=8baceebd98e7462072de782c059d3168a7bfad6aadc748cb5af7f732c8ebb04f')
+FINAL_ATTESTATION='OWNER-FINAL-CONTINUATION:'+DIAG_RESULT+'+'+OBSERVER_RESULT
+
+
+def check_marker(path):
+    st=trusted(path).lstat()
+    need(stat.S_ISDIR(st.st_mode) and stat.S_IMODE(st.st_mode)==0o700
+         and not any(path.iterdir()),'invalid marker '+str(path))
+
+
+def check_blocked_b():
+    # Exact window-ab transcript, including the final LF. No optional sidecars here.
+    expected=f"""evidence {BLOCKED_B} base {BASE}
+candidate 5b3c3d59c331fdb73cbf5a0295d147b028d79068cdeac7fbd79139ce81b4877a profile {PROFILE}
+DAC board 1001 1001 0o775
+DAC attachments 1001 1001 0o775
+DAC attachments/t_b9bf3cbb 1001 1001 0o700
+DAC kanban.db 1001 1001 0o644
+DAC board.json 1001 1001 0o664
+DAC kanban.db.init.lock 1001 1001 0o664
+DAC kanban.db-wal 1001 1001 0o644
+DAC kanban.db-shm 1001 1001 0o644
+D1 owner-attested console only, non-cryptographic {ATTESTATION} uid=982 config=chr-1:3 ro=yes nodev=no open=ok exit=1 EOF model_turns=0
+D1 owner-attested Failed to read config file /var/lib/sz-wf01/home-client/.codex/config.toml: path `/var/lib/sz-wf01/home-client/.codex/config.toml` is not a file.
+D1 B accepted {B_FILE} {B_SHA} {ACCEPTED}
+DAC board 1001 1001 0o755
+DAC attachments 1001 1001 0o755
+DAC attachments/t_b9bf3cbb 1001 1001 0o700
+DAC kanban.db 1001 1001 0o644
+DAC board.json 1001 1001 0o644
+DAC kanban.db.init.lock 1001 1001 0o644
+BLOCKED RuntimeError previous target restored True
+"""
+    need(read(BLOCKED_B/'evidence')==expected.encode('ascii'),'accepted B rollback evidence')
+
+
+def check_continuation():
+    need(sys.argv[3:]==[ATTESTATION,FINAL_ATTESTATION],'D1 and final owner attestations')
+    need(client.pw_uid==982,'D1 client UID')
+    need(not os.path.lexists(FINAL),'final continuation already consumed')
+    for path in (ATTEMPT,SPENT,ACCEPTED):
+        check_marker(path)
+    for path,mode,kind in ((PRIOR,0o700,stat.S_ISDIR),(BLOCKED_B,0o700,stat.S_ISDIR),
+                           (B_FILE,0o600,stat.S_ISREG),(PRIOR/'evidence',0o600,stat.S_ISREG),
+                           (BLOCKED_B/'evidence',0o600,stat.S_ISREG)):
+        st=trusted(path).lstat()
+        need(kind(st.st_mode) and stat.S_IMODE(st.st_mode)==mode,'D1 prior metadata')
+    check_blocked_b()
+    header=[f'evidence {PRIOR} base {BASE}',
+            f'candidate af30ccc51c25462b0bb5334d19a54e42738b878800739425cce4f3d0ed7787a7 profile {PROFILE}']
+    result={'InvocationID':INVOCATION,'Result':'exit-code','ExecMainStatus':'1','ActiveState':'failed'}
+    tail=[f'sz-wf01-codex@Q-c3c63f56-0b2f-46ec-bcc1-5289a16daecf.service rc 1 {result}',
+          'before run=ro config=ro sessions=invocation-bind home=synthetic',
+          'before config_mount=unexpected',
+          'before stopped=synthetic-mounts result=validation-or-response model_turns=0',
+          'BLOCKED RuntimeError previous target restored True']
+    lines=read(PRIOR/'evidence').decode('ascii').split('\n')
+    need(lines[:2]==header and lines[-6:]==tail+[''] and
+         all(re.fullmatch(r'DAC (board|attachments(?:/t_b9bf3cbb)?|kanban\.db(?:-wal|-shm|\.init\.lock)?|board\.json) [0-9]+ [0-9]+ 0o[0-7]+',line)
+             for line in lines[2:-6]),'D1 prior evidence')
+    data=read(B_FILE)
+    need(data==B_BYTES and sha(data)==B_SHA,'D1 B evidence')
+    need(CURRENT.lstat().st_uid==0 and CURRENT.readlink()==OLD and
+         sha(read(trusted(OLD/'MANIFEST.json')))==BASE,'D1 installed base')
+    need(sha(read(trusted(NATIVE)))==NATIVE_SHA,'D1 original pin')
+    idle()
+    need(prop(CTL,'UnitFileState')=='disabled' and prop(CTL,'SubState')=='dead','D1 controller')
+
+
+def accept_continuation(m):
+    check_continuation()
+    need(m['cli_pins']['codex']==dict(path=str(NATIVE),version='0.177.3',sha256=NATIVE_SHA),'D1 candidate pin')
+    FINAL.mkdir(mode=0o700)  # Exclusive under the lock, never part of rollback.
+    check_marker(FINAL)
+    log('FINAL continuation consumed',FINAL,'prior accepted B rollback verified',BLOCKED_B/'evidence')
+    log('FINAL owner-attested console only, unsigned',DIAG_RESULT)
+    log('FINAL owner-attested console only, unsigned',OBSERVER_RESULT)
+
+
+def diagnostic(phase):
+    need(phase=='after','D1 installed verification only')
+    rid='Q-'+str(uuid.uuid4())
+    unit='sz-wf01-codex@'+rid+'.service'
+    w=work/phase
+    w.mkdir()
+    w.chmod(0o755)
+    home=w/'home'
+    for p in (home,home/'.codex',home/'.codex/sessions'):
+        owned(p,client,0o700)
+    for name,data in [('auth.json',b'{}\n'),('config.toml',b'')]:
+        p=home/'.codex'/name
+        newfile(p,data,0o600)
+        os.chown(p,client.pw_uid,client.pw_gid)
+    owned(w/'source',client,0o2750,pwd.getpwnam('sz-wf01-meta'))
+    (w/'ws').mkdir()
+    (w/'ws').chmod(0o755)
+    owned(w/'ws'/rid,client,0o2750,ctl)
+    out=w/'result'
+    newfile(out,b'',0o600)
+    os.chown(out,client.pw_uid,client.pw_gid)
+    body=f"""[Unit]
+OnSuccess=
+[Service]
+Type=oneshot
+StandardOutput=null
+StandardError=null
+LimitCORE=0
+BindPaths={out}:/run/sz-wf01-p0-result
+ReadWritePaths=/run/sz-wf01-p0-result
+BindPaths={home}:/var/lib/sz-wf01/home-client {w}/ws:/var/lib/sz-wf01/workspaces {w}/source:/var/lib/sz-wf01/native-stream
+BindReadOnlyPaths={probe}/rpc_observe.py:/run/sz-wf01-observe.py
+ExecStart=
+ExecStart=/usr/bin/python3 -IB /run/sz-wf01-observe.py %i {identity(home)} {phase}
+ExecStartPost=/usr/bin/false
+"""
+    with temporary_unit(unit,body,True):
+        need('/run/sz-wf01-observe.py' in prop(unit,'ExecStart') and not prop(unit,'IPAddressAllow'),'observer')
+        rc,result=launch(unit)
+        lines=read(out).decode('ascii','replace').splitlines()
+        for line in lines:
+            if re.fullmatch(r'native_stderr=(unknown-config|filesystem-read-only|permission-denied|operation-not-permitted|path-missing|sqlite-open|sqlite-locked|dns-lookup|network-unreachable|connection-refused|timeout|unclassified|empty)|stopped=(installed-config|synthetic-mounts|worker-validation|native-setup|initialize|initialized) result=(validation-or-response|os=[A-Z0-9]+|rpc=(EOF|broken pipe|child failed) child=(pending|-?[0-9]{1,3})) model_turns=0',line):
+                log(phase,line)
+            elif re.fullmatch(r'config_kind=(chr-1-3|empty-0444) config_nodev=yes config_open=(ok|E[A-Z0-9]{1,24})|config_mount=unexpected|native_exact=config-EACCES|native_dependency=package-reference|native_errno=E[A-Z0-9]{1,24}|stage=(initialize|initialized)|stopped=(initialize|initialized) result=(rpc=EOF child=1|initialize-verified) model_turns=0|run=ro config=ro sessions=invocation-bind home=synthetic',line):
+                log(phase,line)
+        need(rc and result['ExecMainStatus']=='1' and result['Result']=='exit-code','observer exit')
+        required=['stage=initialize','run=ro config=ro sessions=invocation-bind home=synthetic']
+        required+=['config_kind=empty-0444 config_nodev=yes config_open=ok','stage=initialized',
+                   'stopped=initialized result=initialize-verified model_turns=0']
+        need('native_dependency=package-reference' not in lines and all(lines.count(x)==1 for x in required),'D1 '+phase+' inconclusive')
+
+
+def acl_raw(mode,entries):
+    # Linux POSIX ACL xattr v2. Keep the existing group entry unchanged.
+    missing=0xffffffff
+    group=(mode>>3)&7
+    mask=group
+    rows=[(1,mode>>6&7,missing)]
+    for uid,bits in sorted(entries.items()):
+        mask|=bits
+        rows.append((2,bits,uid))
+    rows.extend([(4,group,missing),(16,mask,missing),(32,mode&7,missing)])
+    return struct.pack('<I',2)+b''.join(struct.pack('<HHI',*row) for row in rows)
+
+
+def board_files(board):
+    need(board.resolve(strict=True)==board,'board source')
+    paths={'':True,'attachments':True,'attachments/t_b9bf3cbb':True,
+           'kanban.db':False,'board.json':False,'kanban.db.init.lock':False}
+    for name in ('kanban.db-wal','kanban.db-shm'):
+        if os.path.lexists(board/name):
+            paths[name]=False
+    for name,directory in paths.items():
+        p=board/name
+        st=p.lstat()
+        need(st.st_uid==owner.pw_uid and st.st_gid==owner.pw_gid and not st.st_mode&0o7002
+             and (stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode) and st.st_nlink==1)
+             and not {ACL,DEFAULT}.intersection(os.listxattr(p,follow_symlinks=False)),'board DAC '+name)
+        if name=='attachments':
+            need(st.st_mode&0o005==0o005,'board DAC '+name)
+        if name in ('board.json','kanban.db.init.lock'):
+            need(st.st_mode&0o004,'board DAC '+name)
+        if name=='kanban.db':
+            need(st.st_size>0,'empty DB')
+        log('DAC',name or 'board',st.st_uid,st.st_gid,oct(stat.S_IMODE(st.st_mode)))
+        yield name,p,st
+
+
+def restore_acl(fd,key,mode):
+    try:
+        os.removexattr(fd,key)
+    except OSError as e:
+        if e.errno!=errno.ENODATA:
+            raise
+    if key==ACL:
+        os.fchmod(fd,stat.S_IMODE(mode))
+
+
+def grant(board,undo):
+    files=list(board_files(board))
+    for name,p,st in files:
+        if name in ('attachments','board.json','kanban.db.init.lock'):
+            continue
+        fd=os.open(p,os.O_NOFOLLOW|os.O_RDONLY|os.O_NONBLOCK)
+        undo.callback(os.close,fd)
+        need(os.path.samestat(st,os.fstat(fd)),'board changed')
+        isdir=stat.S_ISDIR(st.st_mode)
+        # No group membership or home traversal. Only these two named users
+        # inherit access to newly created sidecars and this card's blobs.
+        if isdir:
+            os.setxattr(fd,DEFAULT,acl_raw(0o700,{ctl.pw_uid:6,owner.pw_uid:7}),os.XATTR_CREATE)
+            undo.callback(restore_acl,fd,DEFAULT,st.st_mode)
+        os.setxattr(fd,ACL,acl_raw(st.st_mode,{ctl.pw_uid:7 if isdir else 6}),os.XATTR_CREATE)
+        undo.callback(restore_acl,fd,ACL,st.st_mode)
+        need(os.path.samestat(st,p.lstat()),'inode drift')
+    return identity(board)
+
+
+def check_service(mode,board,release,runtime):
+    unit='sz-wf01-p0-'+str(uuid.uuid4())+'.service'
+    section=(release/'systemd'/CTL).read_text().split('[Service]')[1].split('[Install]')[0]
+    lines=['[Service]']
+    for line in section.splitlines():
+        if line.startswith(('LoadCredential=','BindReadOnlyPaths=%d','ExecStart=','Restart=','ReadWritePaths=/var/lib/')):
+            continue
+        if line.startswith('BindPaths='):
+            need(line==f'BindPaths={BOARD}:{VIEW}:norbind','bind')
+            line=f'Bind{"ReadOnly" if mode=="ro" else ""}Paths={board}:{VIEW}:norbind'
+        if line.startswith('WorkingDirectory='):
+            line='WorkingDirectory='+str(release)
+        if mode=='ro' and line.startswith('ReadWritePaths='):
+            continue
+        lines.append(line)
+    if runtime!=TRANSPORT:
+        lines.append(f'BindReadOnlyPaths={runtime}:{TRANSPORT}')
+    if mode=='rw':
+        lines.extend([f'BindPaths={work}/fake-state:{STATE}',f'ReadWritePaths={STATE}'])
+    state_id=identity(work/'fake-state') if mode=='rw' else '-'
+    lines.extend(['Type=oneshot','RemainAfterExit=yes','Restart=no','PrivateDevices=yes','IPAddressDeny=any','CapabilityBoundingSet=',
+                  'StandardOutput=null','StandardError=null','LimitCORE=0',
+                  f'ExecStart=/usr/bin/python3 -IB {release}/deploy/p0/service_check.py {mode} {identity(board)} {release} {state_id}'])
+    with temporary_unit(unit,'\n'.join(lines)+'\n'):
+        need('service_check.py' in prop(unit,'ExecStart'),'service probe')
+        service_property(unit,'LoadCredential','a(ss)',[])
+        rc,result=launch(unit)
+        need(not rc and result['Result']=='success' and result['ExecMainStatus']=='0'
+             and result['ActiveState']=='active','ctl namespace '+mode)
+        log('ctl namespace',mode,'OK')
+
+
+def fixture(release,runtime):
+    board=work/'fixture'
+    owned(board,owner,0o755)
+    owned(work/'fake-state',ctl,0o700)
+    def writer(action):
+        return sp.Popen([runtime/'bin/python3.14','-IBS',probe/'owner_fixture.py',board,action],
+                        cwd=work,user=owner.pw_uid,group=owner.pw_gid,extra_groups=[],env=ENV,
+                        stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.DEVNULL,umask=0o022)
+    def complete(action):
+        with writer(action) as proc:
+            proc.communicate()
+            need(proc.returncode==0,'fixture '+action)
+    complete('init')
+    newfile(runtime/'board.identity',identity(board).encode(),0o444)
+    with contextlib.ExitStack() as access:
+        grant(board,access)
+        for i in range(2):
+            with writer('writer') as proc:
+                try:
+                    need(proc.stdout.readline()==b'ready\n','concurrent writer')
+                    check_service('ro',board,release,runtime)
+                finally:
+                    proc.communicate()
+                need(proc.returncode==0 and not any((board/('kanban.db'+s)).exists() for s in ('-wal','-shm')),'sidecar retirement')
+        check_service('rw',board,release,runtime)
+        complete('verify')
+    (runtime/'board.identity').unlink()
+
+
+def atomic(p,data,mode):
+    fd,tmp=tempfile.mkstemp(dir=p.parent)
+    try:
+        with os.fdopen(fd,'wb') as f:
+            f.write(data)
+            os.fchmod(f.fileno(),mode)
+            os.fsync(f.fileno())
+        os.replace(tmp,p)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def switch(target):
+    temp=OPT/('.next-'+str(uuid.uuid4()))
+    temp.symlink_to(target)
+    try:
+        os.replace(temp,CURRENT)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def preflight(release,runtime,m):
+    idle()
+    need(not prop(CTL,'NeedDaemonReload')=='yes','pending manager changes')
+    for path in (OPT,OLD,UNITS,RUN,ETC,TMP.parent,Path('/run'),Path('/var/backups/sz-wf01')):
+        trusted(path)
+    need(CURRENT.lstat().st_uid==0 and CURRENT.readlink()==OLD and sha(read(OLD/'MANIFEST.json'))==BASE,'installed release')
+    need(os.statvfs('/run').f_flag & os.ST_NODEV,'nodev source')
+    for p in (EMPTY,TMP,TRANSPORT,OPT/'releases'/sha(read(release/'MANIFEST.json'))):
+        need(not os.path.lexists(p),'collision '+str(p))
+    for name in (CLIENT,CTL):
+        need(read(trusted(UNITS/name))==read(OLD/'systemd'/name),'changed unit')
+    need(sha(read(trusted(ETC/'profiles.json')))==json.loads(read(OLD/'MANIFEST.json'))['profiles_sha256'],'old profile')
+    config=json.loads(read(trusted(ETC/'config.json')))
+    need(config['cli_pins']==m['cli_pins'] and config['state']==str(STATE) and config['mirror']=='/var/lib/sz-wf01/mirror','installed config')
+    pin=m['cli_pins']['codex']
+    need(sha(read(trusted(Path(pin['path']))))==pin['sha256'],'native pin')
+    need(sha(read(trusted(Path('/usr/bin/jq'))))=='db2438d431415bf932146d36a202e89a1d34650b383dfa86bd5a9e7189dfcdd5','jq pin')
+    need(client.pw_uid!=0 and ctl.pw_uid!=0 and client.pw_uid!=ctl.pw_uid,'principals')
+    for name in ('sz-wf01-meta','sz-wf01-codex','sz-wf01-claude','sz-wf01-docker'):
+        pwd.getpwnam(name)
+    for executable in ('bash','sh','env','python3','systemctl','busctl','git','ldd'):
+        need(os.access('/usr/bin/'+executable,os.X_OK),'dependency '+executable)
+    for p in [runtime/'bin/gh',runtime/'bin/python3.14',Path('/usr/bin/jq'),*runtime.rglob('*.so')]:
+        need(b'not found' not in sp.check_output(['/usr/bin/ldd',p],env=ENV),'linkage')
+    for path in (OLD,release):
+        listed=json.loads(read(trusted(path/'MANIFEST.json')))['files']
+        actual=set()
+        for p in path.rglob('*'):
+            trusted(p)
+            if not p.is_dir() and p!=path/'MANIFEST.json':
+                name=str(p.relative_to(path))
+                need(sha(read(p))==listed[name],'inventory '+name)
+                actual.add(name)
+        need(actual==set(listed),'incomplete inventory')
+        result=sp.check_output(['/usr/bin/python3','-EsB','-m','wf01.cli','manifest-verify'],cwd=path,env=ENV,
+                               user=ctl.pw_uid,group=ctl.pw_gid,extra_groups=[])
+        need(result.strip().decode()==sha(read(path/'MANIFEST.json')),'installed inventory')
+    sp.run(['/usr/bin/python3','-EsB','-c',
+            'from wf01.baseline import load_profile,verify_mirror; verify_mirror(load_profile("product"),"/var/lib/sz-wf01/mirror")'],
+           cwd=release,env=ENV,user=ctl.pw_uid,group=ctl.pw_gid,extra_groups=[],check=True)
+    need(sha(read(release/'config/profiles.json'))==PROFILE,'profile')
+    need(read(Path(config['mirror'])/'refs/heads/baseline').strip().decode()==json.loads(read(release/'config/product-slice.json'))['baseline'],'mirror')
+    list(board_files(BOARD))
+    need(all(pwd.getpwnam('sz-wf01-'+name).pw_gid!=owner.pw_gid for name in ('ctl','codex','client','claude','docker','meta','egress')),'owner group')
+    need(ctl.pw_uid!=owner.pw_uid and ctl.pw_gid!=owner.pw_gid and owner.pw_uid!=0,'DAC principals')
+    need(shutil.disk_usage(OPT).free>512*1024**2,'space')
+
+
+def transaction(release,runtime,digest):
+    global probe
+    target=OPT/'releases'/digest
+    with contextlib.ExitStack() as undo:
+        undo.callback(system,'daemon-reload')
+        # Existing mountpoint prevents systemd creating a persistent host path.
+        TRANSPORT.mkdir()
+        undo.callback(lambda: TRANSPORT.rmdir() if TRANSPORT.exists() else None)
+        TRANSPORT.chmod(0o755)
+        fixture(release,runtime)
+        idle()
+        release.rename(target)
+        undo.callback(target.rename,release)
+        probe=target/'deploy/p0'
+        runtime.rename(TRANSPORT)
+        undo.callback(TRANSPORT.rename,runtime)
+        for p,data,mode in ((TMP,read(probe/'sz-wf01-empty.conf'),0o644),(EMPTY,b'',0o444)):
+            newfile(p,data,mode)
+            undo.callback(p.unlink)
+        for p,src in [(UNITS/CLIENT,target/'systemd'/CLIENT),(UNITS/CTL,target/'systemd'/CTL),
+                      (ETC/'profiles.json',target/'config/profiles.json')]:
+            original=read(trusted(p))
+            newfile(backup/p.name,original,0o600)
+            undo.callback(atomic,p,original,stat.S_IMODE(p.stat().st_mode))
+            atomic(p,read(src),0o644)
+        switch(target)
+        undo.callback(switch,OLD)
+        system('daemon-reload')
+        idle()
+        diagnostic('after')
+        for p in (UNITS/CLIENT,UNITS/CTL):
+            need(read(p)==read(target/'systemd'/p.name),'unit publication')
+        need(sha(read(ETC/'profiles.json'))==PROFILE and CURRENT.readlink()==target,'profile publication')
+        need('/opt/sz-wf01/transport/bin:/usr/bin:/bin' in prop(CTL,'Environment')
+             and prop(CTL,'ProtectHome')=='yes' and prop(CTL,'User')==ctl.pw_name,'controller definition')
+        controller_bind()
+        source=grant(BOARD,undo)
+        newfile(TRANSPORT/'board.identity',source.encode(),0o444)
+        check_service('live',BOARD,target,TRANSPORT)
+        need(identity(BOARD)==source,'board changed')
+        idle()
+        info=json.loads(read(target/'config/product-slice.json'))
+        log('product',info['upstream'],'base_commit',info['baseline'],'writable',info['writable'])
+        log('payload',sha(read(probe/'transport.tar.gz')),'owner policy and cursor pending')
+        log('HANDOVER ONLY',digest,'profile',PROFILE,'board inode',source,'no activation or signatures')
+        undo.pop_all()
+
+
+def main():
+    global work,probe,owner,client,ctl,evidence,backup
+    need(os.geteuid()==0 and sys.flags.isolated and __debug__ and sys.argv[3:]==[ATTESTATION,FINAL_ATTESTATION],'isolated root loader')
+    os.umask(0o077)
+    os.chdir('/')
+    src=Path(sys.argv[1])
+    digest=sys.argv[2]
+    need(re.fullmatch('[a-f0-9]{64}',digest),'anchor')
+    owner,client,ctl=(pwd.getpwnam(n) for n in ('operator','sz-wf01-client','sz-wf01-ctl'))
+    list(board_files(BOARD))
+    for sig in (signal.SIGTERM,signal.SIGHUP):
+        signal.signal(sig,lambda *_:sys.exit(1))
+    with contextlib.ExitStack() as stack:
+        lock=os.open(trusted(OPT),os.O_DIRECTORY|os.O_RDONLY)
+        stack.callback(os.close,lock)
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        check_continuation()
+        backup=Path(tempfile.mkdtemp(prefix='p0-',dir=trusted(Path('/var/backups/sz-wf01'))))
+        evidence=stack.enter_context((backup/'evidence').open('x'))
+        log('evidence',backup,'base',BASE)
+        log('candidate',digest,'profile',PROFILE)
+        work=Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='.wf01-p0-',dir=OPT)))
+        work.chmod(0o711)
+        os.setxattr(work,ACL,acl_raw(0o711,{ctl.pw_uid:5}),os.XATTR_CREATE)
+        release=work/'release'
+        runtime=work/'runtime'
+        m=stage(src,release,digest)
+        probe=release/'deploy/p0'
+        unpack(probe,runtime)
+        try:
+            preflight(release,runtime,m)
+            accept_continuation(m)
+            transaction(release,runtime,digest)
+        except BaseException as e:
+            log('BLOCKED',type(e).__name__,'previous target restored',CURRENT.readlink()==OLD)
+            raise
+
+
+if __name__=='__main__':
+    main()

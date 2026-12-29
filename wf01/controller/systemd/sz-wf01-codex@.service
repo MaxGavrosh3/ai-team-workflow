@@ -1,0 +1,32 @@
+[Unit]
+Description=WF01 codex run %i
+OnSuccess=sz-wf01-metadata@%i.service
+
+[Service]
+Type=exec
+User=sz-wf01-client
+InaccessiblePaths=/var/lib/sz-wf01/spool/prepare /var/lib/sz-wf01/runs/prepare
+CapabilityBoundingSet=
+ProtectProc=invisible
+TemporaryFileSystem=/run:ro
+RuntimeDirectory=sz-wf01-codex-%i
+RuntimeDirectoryMode=0700
+BindPaths=/run/sz-wf01-codex-%i /run/sz-wf01-codex-%i:/var/lib/sz-wf01/home-client/.codex/sessions
+BindReadOnlyPaths=/run/sz-wf01-empty.toml /run/sz-wf01-empty.toml:/var/lib/sz-wf01/home-client/.codex/config.toml
+BindReadOnlyPaths=/run/systemd/resolve/stub-resolv.conf:/run/systemd/resolve/stub-resolv.conf:norbind
+SocketBindDeny=any
+UMask=0027
+WorkingDirectory=/opt/sz-wf01/current
+ExecStart=/usr/bin/python3 -EsB -m wf01.worker codex %i
+Restart=no
+TimeoutStopSec=30
+KillMode=control-group
+SendSIGKILL=no
+ProtectSystem=strict
+ProtectHome=yes
+IPAddressDeny=any
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+InaccessiblePaths=-/run/user -/etc/sz-wf01/transport /var/lib/sz-wf01/transport-home /var/lib/sz-wf01/home-codex /var/lib/sz-wf01/home-claude /var/lib/sz-wf01/attestations -/run/sz-wf01-broker.sock -/run/docker.sock /var/lib/sz-wf01/state /var/lib/sz-wf01/broker
+ReadWritePaths=/var/lib/sz-wf01/runs/codex /var/lib/sz-wf01/home-client /var/lib/sz-wf01/native-stream /var/lib/sz-wf01/workspaces

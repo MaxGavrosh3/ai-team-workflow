@@ -1,0 +1,4 @@
+out,tcp,addr=192.0.2.1,port=443,path=/run/sz-wf01-claude-egress.sock
+out,tcp,addr=192.0.2.2,port=443,path=/run/sz-wf01-claude-egress.sock
+out,reject
+in,reject

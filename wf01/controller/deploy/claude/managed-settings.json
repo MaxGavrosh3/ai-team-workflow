@@ -1,0 +1,7 @@
+{
+  "enforceAnthropicSignIn": true,
+  "forceLoginMethod": "claudeai",
+  "disableAllHooks": true,
+  "disableClaudeAiConnectors": true,
+  "strictKnownMarketplaces": []
+}

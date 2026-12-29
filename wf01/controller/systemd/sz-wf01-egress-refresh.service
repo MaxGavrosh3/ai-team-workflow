@@ -1,0 +1,15 @@
+[Unit]
+Description=WF01 address allow list for Codex (refresh or close)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -EsB /opt/sz-wf01/current/deploy/egress/refresh.py
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ReadWritePaths=/run/systemd/system /run/sz-wf01-egress
+RuntimeDirectory=sz-wf01-egress
+RuntimeDirectoryPreserve=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+TimeoutStartSec=120

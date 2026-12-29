@@ -1,0 +1,16 @@
+[Unit]
+Description=WF01 pinned Docker test broker
+Requires=sz-wf01-docker-broker.socket
+After=sz-wf01-docker-broker.socket
+
+[Service]
+Type=simple
+User=sz-wf01-docker
+WorkingDirectory=/opt/sz-wf01/current
+ExecStart=/usr/bin/python3 -EsB -m wf01.broker
+Restart=on-failure
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+ReadWritePaths=/var/lib/sz-wf01/broker

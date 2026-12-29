@@ -1,0 +1,37 @@
+{
+  "protocol": "sz-policy-v1",
+  "policy_id": "WF01-DEV",
+  "issued_at": "REPLACE",
+  "expires_at": "REPLACE",
+  "nonce": "REPLACE_WITH_UNIQUE_NONCE",
+  "project": "example",
+  "board": "example",
+  "issue": 413,
+  "dev_mirror": "/var/lib/sz-wf01/mirror",
+  "base_commit": "f84f765e117a7659448dc07e0d9954f1dacadcf2",
+  "allowed_path_prefixes": [
+    "quantity.py"
+  ],
+  "branch_prefix": "wf01/",
+  "routes": [
+    "development_spec",
+    "develop_idea",
+    "review"
+  ],
+  "actions": [
+    "spec_author",
+    "develop",
+    "test",
+    "technical_review",
+    "rework",
+    "product_request",
+    "kanban_write",
+    "notify"
+  ],
+  "max_concurrent_runs": 1,
+  "max_rework": 2,
+  "profiles_sha256": "REPLACE",
+  "notify": {
+    "silence_digest_seconds": 21600
+  }
+}

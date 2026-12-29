@@ -1,0 +1,24 @@
+[Unit]
+Description=WF01 fixed subscription TLS destinations
+Requires=sz-wf01-claude-egress.socket
+After=sz-wf01-claude-egress.socket
+
+[Service]
+User=sz-wf01-egress
+Environment=LD_LIBRARY_PATH=/opt/sz-wf01/claude-egress/lib
+ExecStart=/opt/sz-wf01/claude-egress/bin/haproxy -db -f /opt/sz-wf01/current/deploy/claude/haproxy.cfg
+EnvironmentFile=/etc/sz-wf01/claude-egress.env
+IPAddressDeny=any
+SocketBindDeny=any
+RestrictAddressFamilies=AF_INET AF_UNIX
+TemporaryFileSystem=/run:ro
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectHome=yes
+ProtectSystem=strict
+NoNewPrivileges=yes
+RestrictNamespaces=yes
+CapabilityBoundingSet=
+InaccessiblePaths=/var/lib/sz-wf01 -/etc/sz-wf01/transport
+Restart=no

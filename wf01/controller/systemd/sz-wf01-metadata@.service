@@ -1,0 +1,34 @@
+[Unit]
+Description=Reduce closed WF01 client metadata for %i
+
+[Service]
+InaccessiblePaths=/var/lib/sz-wf01/home-client
+Type=oneshot
+User=sz-wf01-meta
+UMask=0027
+WorkingDirectory=/opt/sz-wf01/current
+ExecStart=/usr/bin/python3 -EsB -m wf01.metadata %i
+LoadCredential=job.json:/var/lib/sz-wf01/spool/codex/%i/job.json
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=none
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectProc=invisible
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+InaccessiblePaths=/var/lib/sz-wf01/workspaces /var/lib/sz-wf01/runs /var/lib/sz-wf01/state /var/lib/sz-wf01/spool /var/lib/sz-wf01/home-codex /var/lib/sz-wf01/home-claude -/run/docker.sock -/run/sz-wf01-broker.sock
+ReadOnlyPaths=/var/lib/sz-wf01/native-stream
+ReadWritePaths=/var/lib/sz-wf01/attestations
+TimeoutStartSec=90
+MemoryMax=128M
+TasksMax=8
+SystemCallFilter=@system-service
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+InaccessiblePaths=-/run/user -/etc/sz-wf01/transport /var/lib/sz-wf01/transport-home
+Restart=no

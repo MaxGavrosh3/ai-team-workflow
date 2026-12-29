@@ -1,0 +1,9 @@
+[Unit]
+Description=WF01 Claude subscription TLS ingress
+
+[Socket]
+ListenStream=/run/sz-wf01-claude-egress.sock
+SocketUser=root
+SocketGroup=sz-wf01-claude
+SocketMode=0660
+RemoveOnStop=yes

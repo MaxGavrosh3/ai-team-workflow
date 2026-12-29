@@ -1,0 +1,70 @@
+{
+  "baseline_route": "product",
+  "claude_idea": {
+    "fallback": null,
+    "model": "claude-opus-5-5",
+    "role": "claude_idea"
+  },
+  "claude_review": {
+    "fallback": null,
+    "model": "claude-opus-5-5",
+    "role": "claude_review"
+  },
+  "claude_spec": {
+    "fallback": null,
+    "model": "claude-opus-5-5",
+    "role": "claude_spec"
+  },
+  "codex_diagnostic": {
+    "fallback": null,
+    "role": "diagnostic"
+  },
+  "codex_main": {
+    "fallback": null,
+    "role": "codex_dev",
+    "selection": "subscription_catalog"
+  },
+  "test_images": [
+    {
+      "command_prefix": [
+        "python",
+        "-I",
+        "-B",
+        "-c",
+        "import runpy, sys, unittest\nsuite = unittest.TestSuite()\nfor path in sys.argv[1:]:\n    for name, obj in runpy.run_path(path).items():\n        if isinstance(obj, type) and issubclass(obj, unittest.TestCase) and obj is not unittest.TestCase:\n            suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(obj))\n        elif name.startswith('test_') and callable(obj) and not isinstance(obj, type):\n            suite.addTest(unittest.FunctionTestCase(obj))\nsys.exit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())"
+      ],
+      "cpus": "1",
+      "dependencies": [
+        "Python standard library"
+      ],
+      "image_id": "sha256:eae7636a3f7926d6cbeb0e58bff9da8745c0ec059bfc7469a60f3311e1369eab",
+      "memory": "512m",
+      "name": "python-stdlib-contract",
+      "operator_verified": true,
+      "path_regex": "backend/tests/test_[A-Za-z0-9_]+_contract\\.py",
+      "timeout_seconds": 300,
+      "uid": 65534
+    }
+  ],
+  "tests": {
+    "command": [
+      "python",
+      "-I",
+      "-B",
+      "-c",
+      "import runpy, unittest, sys\ncontract = runpy.run_path('backend/tests/test_seo_fallback_http_status_contract.py')\nsuite = unittest.TestSuite(unittest.FunctionTestCase(contract[name]) for name in ['test_all_six_seo_pages_keep_html_fallback_with_503_status', 'test_no_seo_upstream_failure_can_be_mapped_to_successful_spa_html'])\nsys.exit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())"
+    ],
+    "cpus": "1",
+    "dependencies": [
+      "Python standard library"
+    ],
+    "image_id": "sha256:eae7636a3f7926d6cbeb0e58bff9da8745c0ec059bfc7469a60f3311e1369eab",
+    "memory": "512m",
+    "operator_verified": true,
+    "required_tests": [
+      "backend/tests/test_seo_fallback_http_status_contract.py"
+    ],
+    "timeout_seconds": 300,
+    "uid": 65534
+  }
+}
